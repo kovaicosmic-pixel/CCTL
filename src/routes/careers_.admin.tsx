@@ -13,6 +13,8 @@ export const Route = createFileRoute("/careers_/admin")({
     meta: [
       { title: "Admin — CCTL Careers Portal" },
       { name: "robots", content: "noindex, nofollow" },
+      // Password-reset links carry a one-time token in the URL — never send it as a Referer
+      { name: "referrer", content: "no-referrer" },
     ],
   }),
   component: CareersAdmin,

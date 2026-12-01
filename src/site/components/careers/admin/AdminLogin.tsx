@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { ShieldCheck, ArrowLeft } from "lucide-react";
-import { loginAdmin } from "@/site/lib/careersAuth";
+import { useEffect, useState, type FormEvent } from "react";
+import { ShieldCheck, ArrowLeft, MailCheck } from "lucide-react";
+import { loginAdmin, requestPasswordReset, resetPassword } from "@/site/lib/careersAuth";
 import type { AdminSession } from "@/site/lib/careersAuth";
 import { Alert, Button, Field, PasswordInput, inputCls } from "./ui";
 
@@ -8,28 +8,30 @@ interface Props {
   onLogin: (session: AdminSession) => void;
 }
 
+type View = "signin" | "forgot" | "reset";
+
 export default function AdminLogin({ onLogin }: Props) {
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [view, setView] = useState<View>("signin");
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Shared between Sign in and Forgot password, so the email typed on one shows on the other
+  const [email, setEmail] = useState("");
 
-  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    setStatus("loading");
-    setErrorMsg(null);
-
-    try {
-      const result = await loginAdmin({
-        data: {
-          email: String(fd.get("email") ?? ""),
-          password: String(fd.get("password") ?? ""),
-        },
-      });
-      onLogin(result.session);
-    } catch (err: any) {
-      setErrorMsg(err?.message ?? "Invalid email or password.");
-      setStatus("error");
+  // Opened from the emailed link (…/careers/admin?reset=TOKEN) → show the new-password form
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get("reset");
+    if (token) {
+      setResetToken(token);
+      setView("reset");
     }
+  }, []);
+
+  /** Remove the token from the address bar once it's no longer needed. */
+  function clearTokenFromUrl() {
+    if (new URLSearchParams(window.location.search).has("reset")) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+    setResetToken(null);
   }
 
   return (
@@ -85,48 +87,338 @@ export default function AdminLogin({ onLogin }: Props) {
               <ShieldCheck className="h-5 w-5 text-white" />
             </span>
           </div>
-          <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-            Sign in
-          </h2>
-          <p className="mt-1.5 text-sm text-slate-500">
-            Use your admin account to access the careers console.
-          </p>
 
-          <form onSubmit={handleSubmit} className="mt-8 space-y-5">
-            <Field label="Email address" htmlFor="login-email">
-              <input
-                id="login-email"
-                required
-                name="email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@cosmictest.com"
-                className={inputCls}
-              />
-            </Field>
+          {view === "signin" && (
+            <SignInForm
+              onLogin={onLogin}
+              notice={notice}
+              email={email}
+              onEmailChange={setEmail}
+              onForgot={() => {
+                setNotice(null);
+                setView("forgot");
+              }}
+            />
+          )}
 
-            <Field label="Password" htmlFor="login-password">
-              <PasswordInput
-                id="login-password"
-                required
-                name="password"
-                autoComplete="current-password"
-                placeholder="Enter your password"
-              />
-            </Field>
+          {view === "forgot" && (
+            <ForgotForm email={email} onEmailChange={setEmail} onBack={() => setView("signin")} />
+          )}
 
-            {status === "error" && errorMsg && <Alert tone="error">{errorMsg}</Alert>}
-
-            <Button type="submit" loading={status === "loading"} className="w-full">
-              {status === "loading" ? "Signing in…" : "Sign in"}
-            </Button>
-          </form>
-
-          <p className="mt-8 text-center text-xs text-slate-400">
-            Forgot your password? Ask a Super Admin to reset your account.
-          </p>
+          {view === "reset" && resetToken && (
+            <ResetForm
+              token={resetToken}
+              onDone={() => {
+                clearTokenFromUrl();
+                setNotice("Your password has been updated. Sign in with your new password.");
+                setView("signin");
+              }}
+              onRequestNew={() => {
+                clearTokenFromUrl();
+                setView("forgot");
+              }}
+              onBack={() => {
+                clearTokenFromUrl();
+                setView("signin");
+              }}
+            />
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+// ─── Sign in ──────────────────────────────────────────────────────────────────
+
+function SignInForm({
+  onLogin,
+  notice,
+  email,
+  onEmailChange,
+  onForgot,
+}: {
+  onLogin: (session: AdminSession) => void;
+  notice: string | null;
+  email: string;
+  onEmailChange: (value: string) => void;
+  onForgot: () => void;
+}) {
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    setStatus("loading");
+    setErrorMsg(null);
+
+    try {
+      const result = await loginAdmin({
+        data: {
+          email: String(fd.get("email") ?? ""),
+          password: String(fd.get("password") ?? ""),
+        },
+      });
+      onLogin(result.session);
+    } catch (err: any) {
+      setErrorMsg(err?.message ?? "Invalid email or password.");
+      setStatus("error");
+    }
+  }
+
+  return (
+    <>
+      <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">Sign in</h2>
+      <p className="mt-1.5 text-sm text-slate-500">
+        Use your admin account to access the careers console.
+      </p>
+
+      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+        {notice && <Alert tone="success">{notice}</Alert>}
+
+        <Field label="Email address" htmlFor="login-email">
+          <input
+            id="login-email"
+            required
+            name="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@cosmictest.com"
+            value={email}
+            onChange={(e) => onEmailChange(e.target.value)}
+            className={inputCls}
+          />
+        </Field>
+
+        <div>
+          <Field label="Password" htmlFor="login-password">
+            <PasswordInput
+              id="login-password"
+              required
+              name="password"
+              autoComplete="current-password"
+              placeholder="Enter your password"
+            />
+          </Field>
+          <div className="mt-2 text-right">
+            <button
+              type="button"
+              onClick={onForgot}
+              className="text-sm font-medium text-[#1a6cf5] hover:underline focus-visible:underline focus-visible:outline-none"
+            >
+              Forgot password?
+            </button>
+          </div>
+        </div>
+
+        {status === "error" && errorMsg && <Alert tone="error">{errorMsg}</Alert>}
+
+        <Button type="submit" loading={status === "loading"} className="w-full">
+          {status === "loading" ? "Signing in…" : "Sign in"}
+        </Button>
+      </form>
+    </>
+  );
+}
+
+// ─── Forgot password: ask for the email ───────────────────────────────────────
+
+function ForgotForm({
+  email,
+  onEmailChange,
+  onBack,
+}: {
+  email: string;
+  onEmailChange: (value: string) => void;
+  onBack: () => void;
+}) {
+  const [status, setStatus] = useState<"idle" | "loading" | "sent" | "error">("idle");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState("");
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const email = String(new FormData(e.currentTarget).get("email") ?? "").trim();
+    setStatus("loading");
+    setErrorMsg(null);
+
+    try {
+      await requestPasswordReset({ data: { email } });
+      setSentTo(email);
+      setStatus("sent");
+    } catch (err: any) {
+      setErrorMsg(err?.message ?? "Something went wrong. Please try again.");
+      setStatus("error");
+    }
+  }
+
+  if (status === "sent") {
+    return (
+      <>
+        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+          <MailCheck className="h-6 w-6" />
+        </span>
+        <h2 className="font-display mt-5 text-2xl font-bold tracking-tight text-slate-900">
+          Check your email
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+          If an admin account exists for <strong className="text-slate-900">{sentTo}</strong>, we've
+          sent a link to reset the password. It's valid for 60 minutes and can be used once.
+        </p>
+        <p className="mt-3 text-sm text-slate-500">
+          Nothing there? Check your spam folder, or try again in a few minutes.
+        </p>
+        <div className="mt-8 space-y-3">
+          <Button type="button" className="w-full" onClick={onBack}>
+            Back to sign in
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="w-full"
+            onClick={() => setStatus("idle")}
+          >
+            Use a different email
+          </Button>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+        Forgot your password?
+      </h2>
+      <p className="mt-1.5 text-sm text-slate-500">
+        Enter your admin email and we'll send you a link to set a new password.
+      </p>
+
+      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+        <Field label="Email address" htmlFor="forgot-email">
+          <input
+            id="forgot-email"
+            required
+            name="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@cosmictest.com"
+            value={email}
+            onChange={(e) => onEmailChange(e.target.value)}
+            className={inputCls}
+          />
+        </Field>
+
+        {status === "error" && errorMsg && <Alert tone="error">{errorMsg}</Alert>}
+
+        <Button type="submit" loading={status === "loading"} className="w-full">
+          {status === "loading" ? "Sending…" : "Send reset link"}
+        </Button>
+        <Button type="button" variant="ghost" className="w-full" onClick={onBack}>
+          <ArrowLeft className="h-4 w-4" />
+          Back to sign in
+        </Button>
+      </form>
+    </>
+  );
+}
+
+// ─── Reset: choose the new password (opened from the emailed link) ───────────
+
+function ResetForm({
+  token,
+  onDone,
+  onRequestNew,
+  onBack,
+}: {
+  token: string;
+  onDone: () => void;
+  onRequestNew: () => void;
+  onBack: () => void;
+}) {
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [linkProblem, setLinkProblem] = useState(false);
+
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const newPassword = String(fd.get("newPassword") ?? "");
+    const confirm = String(fd.get("confirmPassword") ?? "");
+
+    if (newPassword.length < 8) {
+      setErrorMsg("Your new password must be at least 8 characters.");
+      setStatus("error");
+      return;
+    }
+    if (newPassword !== confirm) {
+      setErrorMsg("The two passwords don't match.");
+      setStatus("error");
+      return;
+    }
+
+    setStatus("loading");
+    setErrorMsg(null);
+    try {
+      await resetPassword({ data: { token, newPassword } });
+      onDone();
+    } catch (err: any) {
+      const message: string = err?.message ?? "Something went wrong. Please try again.";
+      setLinkProblem(/invalid or has expired/i.test(message));
+      setErrorMsg(message);
+      setStatus("error");
+    }
+  }
+
+  return (
+    <>
+      <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+        Set a new password
+      </h2>
+      <p className="mt-1.5 text-sm text-slate-500">
+        Choose a password you haven't used before. Use at least 8 characters.
+      </p>
+
+      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+        <Field label="New password" htmlFor="reset-new">
+          <PasswordInput
+            id="reset-new"
+            required
+            name="newPassword"
+            autoComplete="new-password"
+            minLength={8}
+            placeholder="At least 8 characters"
+          />
+        </Field>
+
+        <Field label="Confirm new password" htmlFor="reset-confirm">
+          <PasswordInput
+            id="reset-confirm"
+            required
+            name="confirmPassword"
+            autoComplete="new-password"
+            minLength={8}
+            placeholder="Re-enter the new password"
+          />
+        </Field>
+
+        {status === "error" && errorMsg && <Alert tone="error">{errorMsg}</Alert>}
+
+        {linkProblem ? (
+          <Button type="button" className="w-full" onClick={onRequestNew}>
+            Request a new reset link
+          </Button>
+        ) : (
+          <Button type="submit" loading={status === "loading"} className="w-full">
+            {status === "loading" ? "Updating…" : "Update password"}
+          </Button>
+        )}
+        <Button type="button" variant="ghost" className="w-full" onClick={onBack}>
+          <ArrowLeft className="h-4 w-4" />
+          Back to sign in
+        </Button>
+      </form>
+    </>
   );
 }

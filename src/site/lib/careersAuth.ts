@@ -11,8 +11,21 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { eq, sql } from "drizzle-orm";
-import { db, admins, verifyPassword, hashPassword, ensureDb } from "./db";
+import { Resend } from "resend";
+import { and, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { db, admins, passwordResets, verifyPassword, hashPassword, ensureDb } from "./db";
+import { buildPasswordResetEmail, senderWithName } from "./careerEmails";
+import { EMAIL_LOGO_ATTACHMENT } from "./emailLogo";
+import {
+  RESET_MAX_BAD_TOKENS_PER_IP,
+  RESET_MAX_PER_EMAIL,
+  RESET_MAX_PER_IP,
+  RESET_TOKEN_MINUTES,
+  assertResetNotLocked,
+  generateResetToken,
+  hashResetToken,
+  resetBaseUrl,
+} from "./passwordReset";
 import {
   COOKIE_MAX_AGE,
   COOKIE_NAME,
@@ -160,4 +173,166 @@ export const changePassword = createServerFn({ method: "POST" })
       .where(eq(admins.id, session.id));
 
     return { ok: true as const, session: { ...session, mustChangePassword: false } };
+  });
+
+// ─── Forgot password ──────────────────────────────────────────────────────────
+
+const INVALID_LINK_MESSAGE =
+  "This reset link is invalid or has expired. Please request a new one.";
+
+/**
+ * Step 1 — "Forgot password?". Emails a one-time link if the address belongs to
+ * an admin.
+ *
+ * The response is identical whether or not the email has an account, so this
+ * can't be used to discover which addresses are admins. Requests are rate
+ * limited per email and per network, counted for unknown emails too.
+ */
+export const requestPasswordReset = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z.object({ email: z.string().trim().email().max(320) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    await ensureDb();
+
+    const email = data.email.toLowerCase();
+    const ip = await clientIp();
+    const emailKey = `reset:email:${email}`;
+    const ipKey = ip ? `reset:ip:${ip}` : null;
+
+    await assertResetNotLocked(
+      ipKey ? [emailKey, ipKey] : [emailKey],
+      "Too many reset requests. Please wait 15 minutes and try again.",
+    );
+    await Promise.all([
+      recordFailure(emailKey, RESET_MAX_PER_EMAIL),
+      ipKey ? recordFailure(ipKey, RESET_MAX_PER_IP) : Promise.resolve(0),
+    ]);
+
+    const [admin] = await db()
+      .select({ id: admins.id, name: admins.name, email: admins.email })
+      .from(admins)
+      .where(eq(admins.email, email))
+      .limit(1);
+
+    if (admin) {
+      const token = generateResetToken();
+      const tokenHash = await hashResetToken(token);
+
+      // Only the newest link works: drop any earlier unused ones, plus old rows
+      await db()
+        .delete(passwordResets)
+        .where(and(eq(passwordResets.adminId, admin.id), isNull(passwordResets.usedAt)));
+      await db()
+        .delete(passwordResets)
+        .where(lt(passwordResets.expiresAt, sql`now() - interval '1 day'`));
+      await db()
+        .insert(passwordResets)
+        .values({
+          adminId: admin.id,
+          tokenHash,
+          expiresAt: new Date(Date.now() + RESET_TOKEN_MINUTES * 60_000),
+        });
+
+      const apiKey = process.env["RESEND_API_KEY"];
+      const fromAddress = process.env["CONTACT_FROM_EMAIL"];
+      if (!apiKey || !fromAddress) {
+        console.error(
+          "requestPasswordReset: RESEND_API_KEY / CONTACT_FROM_EMAIL not set — reset email not sent.",
+        );
+      } else {
+        const resetUrl = `${resetBaseUrl()}/careers/admin?reset=${token}`;
+        const mail = buildPasswordResetEmail({
+          name: admin.name,
+          resetUrl,
+          expiresMinutes: RESET_TOKEN_MINUTES,
+        });
+        // Not awaited on purpose: sending takes longer than the "no such account"
+        // path, and a visible delay would reveal which emails are real.
+        void new Resend(apiKey).emails
+          .send({
+            from: senderWithName(fromAddress),
+            to: admin.email,
+            subject: "Reset your CCTL careers portal password",
+            html: mail.html,
+            text: mail.text,
+            attachments: [EMAIL_LOGO_ATTACHMENT],
+          })
+          .then(({ error }) => {
+            if (error) console.error("requestPasswordReset: Resend error", error);
+          })
+          .catch((err) => console.error("requestPasswordReset: send failed", err));
+      }
+    }
+
+    return { ok: true as const };
+  });
+
+/**
+ * Step 2 — the admin opens the emailed link and chooses a new password.
+ * The token is claimed atomically, so a link can never be used twice.
+ */
+export const resetPassword = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        token: z.string().min(1).max(200),
+        newPassword: z.string().min(8).max(200),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    await ensureDb();
+
+    const ip = await clientIp();
+    const badTokenKey = ip ? `resetpw:ip:${ip}` : null;
+    if (badTokenKey) {
+      await assertResetNotLocked(
+        [badTokenKey],
+        "Too many attempts. Please wait 15 minutes and try again.",
+      );
+    }
+
+    const tokenHash = await hashResetToken(data.token);
+    // Hash the password first so the slow PBKDF2 step isn't inside the transaction
+    const newHash = await hashPassword(data.newPassword);
+
+    const adminId = await db().transaction(async (tx) => {
+      // Claim the link: only succeeds if it exists, is unused and not expired
+      const [claimed] = await tx
+        .update(passwordResets)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(passwordResets.tokenHash, tokenHash),
+            isNull(passwordResets.usedAt),
+            gt(passwordResets.expiresAt, sql`now()`),
+          ),
+        )
+        .returning({ adminId: passwordResets.adminId });
+      if (!claimed) return null;
+
+      await tx
+        .update(admins)
+        .set({ passwordHash: newHash, mustChangePassword: false })
+        .where(eq(admins.id, claimed.adminId));
+      // Spent — remove every link for this admin
+      await tx.delete(passwordResets).where(eq(passwordResets.adminId, claimed.adminId));
+      return claimed.adminId;
+    });
+
+    if (!adminId) {
+      if (badTokenKey) await recordFailure(badTokenKey, RESET_MAX_BAD_TOKENS_PER_IP);
+      throw new Error(INVALID_LINK_MESSAGE);
+    }
+
+    // They may have been locked out by failed sign-ins before resetting
+    const [admin] = await db()
+      .select({ email: admins.email })
+      .from(admins)
+      .where(eq(admins.id, adminId))
+      .limit(1);
+    if (admin) await clearFailures(`login:email:${admin.email}`);
+
+    return { ok: true as const };
   });

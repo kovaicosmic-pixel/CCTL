@@ -108,6 +108,20 @@ export const applicationNotes = pgTable("application_notes", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * One-time "forgot password" links. Only a SHA-256 hash of the token is stored
+ * (the real token exists only in the emailed link), so a database leak can't be
+ * used to take over accounts. A link is valid for 60 minutes and works once.
+ */
+export const passwordResets = pgTable("password_resets", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  adminId: uuid("admin_id").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 // ─── Type exports ────────────────────────────────────────────────────────────
 
 export type JobPosting = typeof jobPostings.$inferSelect;
@@ -276,6 +290,19 @@ export async function initDb(): Promise<void> {
         failures      INTEGER NOT NULL DEFAULT 0,
         window_start  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         locked_until  TIMESTAMPTZ
+      )
+    `;
+
+    // One-time password-reset links (token stored as a hash). New table only —
+    // nothing existing is altered, so this is safe on the live database.
+    await client`
+      CREATE TABLE IF NOT EXISTS password_resets (
+        id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        admin_id    UUID NOT NULL,
+        token_hash  TEXT NOT NULL UNIQUE,
+        expires_at  TIMESTAMPTZ NOT NULL,
+        used_at     TIMESTAMPTZ,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `;
 

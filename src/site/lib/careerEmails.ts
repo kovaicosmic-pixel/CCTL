@@ -449,3 +449,60 @@ Keep these details private. If you weren't expecting this invitation, you can ig
     text,
   };
 }
+
+// ─── Password reset ──────────────────────────────────────────────────────────
+
+export interface PasswordResetEmailData {
+  name: string;
+  resetUrl: string;
+  expiresMinutes: number;
+}
+
+export function buildPasswordResetEmail(d: PasswordResetEmailData) {
+  const firstName = d.name.split(" ")[0] || d.name;
+
+  const inner = `
+${header("Careers Portal")}
+${banner("Password reset", "Reset your password", "We received a request to reset the password for your CCTL careers portal account.")}
+<tr><td style="padding:28px 28px 8px;font-family:${FONT};font-size:15px;line-height:24px;color:#334155;">
+<p style="margin:0 0 14px;">Hi ${esc(firstName)},</p>
+<p style="margin:0;">Click the button below to choose a new password. For your security, this link can be used <strong>once</strong> and expires in <strong>${d.expiresMinutes} minutes</strong>.</p>
+</td></tr>
+<tr><td style="padding:20px 28px 8px;">
+${buttons([{ href: d.resetUrl, label: "Reset my password" }])}
+</td></tr>
+<tr><td style="padding:12px 28px 8px;font-family:${FONT};font-size:12px;line-height:19px;color:#64748b;">
+If the button doesn't work, copy and paste this link into your browser:<br>
+<a href="${d.resetUrl}" style="color:${BRAND_BLUE};word-break:break-all;">${esc(d.resetUrl)}</a>
+</td></tr>
+<tr><td style="padding:12px 28px 24px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fffbeb" style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;"><tr>
+<td style="padding:12px 16px;font-family:${FONT};font-size:13px;line-height:20px;color:#92400e;">
+<strong>Didn't ask for this?</strong> You can safely ignore this email. Your password will not change unless you open the link above and set a new one.
+</td></tr></table>
+</td></tr>
+<tr><td bgcolor="#f8fafc" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 28px;font-family:${FONT};font-size:12px;line-height:18px;color:#64748b;">
+Never share this link with anyone. If you keep getting reset emails you didn't request, let us know at
+<a href="mailto:emc@cosmictestlab.com" style="color:${BRAND_BLUE};">emc@cosmictestlab.com</a>.
+</td></tr>`;
+
+  const text = [
+    `Hi ${firstName},`,
+    "",
+    "We received a request to reset the password for your Cosmic Compliance Test Lab careers portal account.",
+    "",
+    "Open this link to choose a new password:",
+    d.resetUrl,
+    "",
+    `The link can be used once and expires in ${d.expiresMinutes} minutes.`,
+    "",
+    "If you didn't ask for this, you can ignore this email. Your password will not change.",
+    "",
+    "Cosmic Compliance Test Lab",
+  ].join("\n");
+
+  return {
+    html: shell("Reset your CCTL careers portal password", inner),
+    text,
+  };
+}
