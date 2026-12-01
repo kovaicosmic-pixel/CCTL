@@ -303,8 +303,9 @@ export default function TeamManager({ session }: Props) {
           <EmptyState icon={<Users />} title="No admin accounts" />
         ) : (
           <>
-            {/* Desktop table */}
-            <table className="hidden w-full text-left text-sm md:table">
+            {/* Desktop table — scrolls sideways instead of hiding the Delete column */}
+            <div className="hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-5 py-3">Name</th>
@@ -354,24 +355,22 @@ export default function TeamManager({ session }: Props) {
                       <p>{admin.createdBy ? (nameById.get(admin.createdBy) ?? "Removed admin") : "System"}</p>
                       <p className="text-xs text-slate-400">{formatDate(admin.createdAt)}</p>
                     </td>
-                    <td className="px-5 py-3.5 text-right">
+                    <td className="whitespace-nowrap px-5 py-3.5 text-right">
                       {admin.id !== session.id && (
-                        <IconButton
-                          label={`Remove ${admin.name}`}
-                          tone="danger"
+                        <DeleteButton
+                          name={admin.name}
                           onClick={() => {
                             setRemoveConfirmId(admin.id);
                             setRemoveError(null);
                           }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </IconButton>
+                        />
                       )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
 
             {/* Mobile list */}
             <ul className="divide-y divide-slate-100 md:hidden">
@@ -390,16 +389,13 @@ export default function TeamManager({ session }: Props) {
                     </div>
                   </div>
                   {admin.id !== session.id && (
-                    <IconButton
-                      label={`Remove ${admin.name}`}
-                      tone="danger"
+                    <DeleteButton
+                      name={admin.name}
                       onClick={() => {
                         setRemoveConfirmId(admin.id);
                         setRemoveError(null);
                       }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </IconButton>
+                    />
                   )}
                 </li>
               ))}
@@ -410,15 +406,17 @@ export default function TeamManager({ session }: Props) {
 
       {removeConfirmId && (
         <ConfirmDialog
-          title="Remove admin?"
+          title="Delete this user?"
           body={
             <>
-              <strong className="font-semibold text-slate-900">{removing?.name}</strong> will
-              immediately lose access to the admin panel. This cannot be undone.
+              <strong className="font-semibold text-slate-900">{removing?.name}</strong>
+              {removing?.email ? ` (${removing.email})` : ""} will be deleted and will
+              immediately lose access to the admin panel. Their notes on applications stay. This
+              cannot be undone.
             </>
           }
-          confirmLabel="Remove admin"
-          pendingLabel="Removing…"
+          confirmLabel="Delete user"
+          pendingLabel="Deleting…"
           pending={removeMutation.isPending}
           error={removeError}
           onConfirm={() => removeMutation.mutate(removeConfirmId)}
@@ -426,6 +424,21 @@ export default function TeamManager({ session }: Props) {
         />
       )}
     </div>
+  );
+}
+
+function DeleteButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`Delete ${name}`}
+      title={`Delete ${name}`}
+      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-xs font-semibold text-red-600 transition-colors hover:border-red-300 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-red-500/20"
+    >
+      <Trash2 className="h-3.5 w-3.5" />
+      Delete
+    </button>
   );
 }
 

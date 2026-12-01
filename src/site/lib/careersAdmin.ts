@@ -17,6 +17,7 @@ import {
   applications,
   admins,
   applicationNotes,
+  passwordResets,
   hashPassword,
   ensureDb,
   type JobPosting,
@@ -781,9 +782,12 @@ export const removeAdminAccount = createServerFn({ method: "POST" })
     const session = await requireSuperAdmin();
 
     if (data.id === session.id) {
-      throw new Error("You cannot remove your own account.");
+      throw new Error("You cannot delete your own account.");
     }
 
+    // Delete the account and any unused password-reset links it still has.
+    // Their notes are kept (they store the author's name) so history isn't lost.
+    await db().delete(passwordResets).where(eq(passwordResets.adminId, data.id));
     await db().delete(admins).where(eq(admins.id, data.id));
 
     return { ok: true as const };
